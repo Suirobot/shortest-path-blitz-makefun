@@ -62,14 +62,15 @@ def collect_queries(nums, edge_total, query_total):
     query i and groups maps each distinct source to the list of query
     positions that ask about it, in file order.
     """
-    cursor = 3 + 3 * edge_total
+    first_query = 3 + 3 * edge_total
     target_of = [0] * query_total
     groups = {}
+    get_bucket = groups.get
     for i in range(query_total):
-        source = nums[cursor]
-        target_of[i] = nums[cursor + 1]
-        cursor += 2
-        bucket = groups.get(source)
+        at = first_query + 2 * i
+        source = nums[at]
+        target_of[i] = nums[at + 1]
+        bucket = get_bucket(source)
         if bucket is None:
             groups[source] = [i]
         else:
@@ -90,22 +91,30 @@ def search_from(source, wanted, row_start, edge_to, edge_w, best, seen):
     best[source] = 0
     seen.append(source)
     frontier = [(0, source)]
+    # Local aliases for everything the relaxation loop touches: this
+    # loop runs once per scanned edge, so skipping repeated global and
+    # attribute lookups is the cheapest speed available in pure Python.
+    push = heappush
+    pop = heappop
+    starts = row_start
+    tos = edge_to
+    ws = edge_w
     while frontier:
-        dist_u, u = heappop(frontier)
+        dist_u, u = pop(frontier)
         if dist_u != best[u]:
             continue  # stale heap entry, superseded by a shorter one
         if u in wanted:
             outstanding -= 1
             if outstanding == 0:
                 return
-        for slot in range(row_start[u], row_start[u + 1]):
-            v = edge_to[slot]
-            trial = dist_u + edge_w[slot]
+        for slot in range(starts[u], starts[u + 1]):
+            v = tos[slot]
+            trial = dist_u + ws[slot]
             if trial < best[v]:
                 if best[v] == FAR:
                     seen.append(v)
                 best[v] = trial
-                heappush(frontier, (trial, v))
+                push(frontier, (trial, v))
 
 
 def solve_case(raw):
@@ -113,7 +122,14 @@ def solve_case(raw):
     nums = tokenise(raw)
     if not nums:
         return ""
+    if len(nums) < 3:
+        return ""  # header alone is truncated; there is nothing to answer
     node_total, edge_total, query_total = nums[0], nums[1], nums[2]
+    if node_total <= 0:
+        # No nodes exist, so no query can be answered with a route; a
+        # self question cannot occur either (its endpoints would be
+        # out of range), hence every reply stays at the default -1.
+        return "-1\n" * query_total
 
     row_start, edge_to, edge_w = build_adjacency(node_total, edge_total, nums)
     target_of, groups = collect_queries(nums, edge_total, query_total)

@@ -80,26 +80,14 @@ def solve_one(data, out_path):
 
 
 def main():
-    in_dir = "/input"
-    out_dir = "/output"
-    # Fallbacks for local testing
-    if not os.path.isdir(in_dir):
-        in_dir = os.environ.get("MAKEFUN_INPUT_DIR", in_dir)
-    if not os.path.isdir(out_dir):
-        try:
-            os.makedirs(out_dir, exist_ok=True)
-        except Exception:
-            out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", out_dir)
+    # The harness mounts the case at /input and /output in a container, and
+    # passes the same mounts as env vars under the process driver: env wins.
+    in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
+    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
     files = []
     if os.path.isdir(in_dir):
         files = [fn for fn in os.listdir(in_dir) if fn.endswith(".in")]
     if not files:
-        # last resort: stdin/stdout style local run
-        data = sys.stdin.buffer.read()
-        if data:
-            # write to stdout file equivalent: treat as single case to /output/out.out
-            os.makedirs(out_dir, exist_ok=True)
-            solve_one(data, os.path.join(out_dir, "out.out"))
         return
     os.makedirs(out_dir, exist_ok=True)
     for fn in files:

@@ -1,3 +1,10 @@
+"""Exact shortest-path solver (Dijkstra, binary heap) for make.fun.
+
+Reads one case from the mounted input directory and writes one answer
+per query: the least total directed-path weight, or -1 when unreachable.
+All arithmetic stays in Python ints, so totals beyond 2**53 are exact.
+"""
+
 import os
 from heapq import heappush, heappop
 
@@ -11,13 +18,13 @@ def solve_one(data, out_path):
         open(out_path, "w").close()
         return
     n, m, q = nums[0], nums[1], nums[2]
-    p = 3
+    pos = 3
 
     # Flat CSR adjacency: targets/weights in single lists, offsets per node.
     # Cheaper to scan than a list of per-node tuple lists on big graphs.
     out_deg = [0] * n
-    edge_end = p + 3 * m
-    for i in range(p, edge_end, 3):
+    edge_end = pos + 3 * m
+    for i in range(pos, edge_end, 3):
         out_deg[nums[i]] += 1
     offsets = [0] * (n + 1)
     total = 0
@@ -28,20 +35,20 @@ def solve_one(data, out_path):
     targets = [0] * m
     weights = [0] * m
     cursor = offsets[:-1]  # copy of start offsets, advanced as we fill
-    for i in range(p, edge_end, 3):
+    for i in range(pos, edge_end, 3):
         u = nums[i]
         j = cursor[u]
         targets[j] = nums[i + 1]
         weights[j] = nums[i + 2]
         cursor[u] = j + 1
-    p = edge_end
+    pos = edge_end
 
     # Group query indices by source; distinct targets per source only, so
     # repeated query pairs are answered from a single search.
     by_source = {}
     queries_t = [0] * q
     for i in range(q):
-        s = nums[p]; t = nums[p + 1]; p += 2
+        s = nums[pos]; t = nums[pos + 1]; pos += 2
         queries_t[i] = t
         lst = by_source.get(s)
         if lst is None:

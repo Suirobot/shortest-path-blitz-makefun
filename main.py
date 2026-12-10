@@ -81,6 +81,12 @@ def solve_one(data, out_path):
         heap = [(0, s)]
         push = heappush
         pop = heappop
+        # Bind the hot-loop containers locally: the scan below touches
+        # them for every relaxed edge, so local names avoid repeated
+        # scope lookups without changing the algorithm or its outputs.
+        offs = offsets
+        tgts = targets
+        wgts = weights
         while heap:
             d, u = pop(heap)
             if d != dist[u]:
@@ -89,10 +95,10 @@ def solve_one(data, out_path):
                 remaining -= 1
                 if remaining == 0:
                     break
-            lo = offsets[u]; hi = offsets[u + 1]
+            lo = offs[u]; hi = offs[u + 1]
             for j in range(lo, hi):
-                v = targets[j]
-                nd = d + weights[j]
+                v = tgts[j]
+                nd = d + wgts[j]
                 if nd < dist[v]:
                     if dist[v] == INF:
                         touched.append(v)
@@ -107,10 +113,10 @@ def solve_one(data, out_path):
         for v in touched:
             dist[v] = INF
 
+    # One write for the whole answer block (same bytes as before:
+    # lines joined by LF, with a trailing LF when there is any answer).
     with open(out_path, "w") as f:
-        f.write("\n".join(ans))
-        if ans:
-            f.write("\n")
+        f.write("\n".join(ans) + ("\n" if ans else ""))
 
 
 def main():

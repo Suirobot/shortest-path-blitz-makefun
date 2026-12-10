@@ -1,140 +1,179 @@
-"""Exact shortest-path solver (Dijkstra, binary heap) for make.fun.
+#!/usr/bin/env python3
+"""Shortest-path answers for directed graphs with non-negative weights.
 
-Reads one case from the mounted input directory and writes one answer
-per query: the least total directed-path weight, or -1 when unreachable.
-All arithmetic stays in Python ints, so totals beyond 2**53 are exact.
+One case file holds a header ``N M Q``, then M directed edges ``u v w``
+and Q questions ``s t``.  For every question this program reports the
+cheapest total weight of a directed route from s to t, or -1 when no
+route exists.  Questions that share a source share a single Dijkstra
+search, and every computation stays in Python integers, so totals that
+exceed 2**53 are still printed exactly.
 """
 
 import os
-from heapq import heappush, heappop
+from heapq import heappop, heappush
 
-INF = 1 << 62
+# A sentinel comfortably above any real total: at most 25,000 edges of
+# weight at most 10**12 can appear on a simple cheapest route, which
+# keeps genuine distances far below 2**63.
+FAR = 1 << 63
 
 
-def solve_one(data, out_path):
-    # One-pass fast parse: map(int, ...) runs the conversion in C.
-    nums = list(map(int, data.split()))
-    if not nums:
-        open(out_path, "w").close()
-        return
-    n, m, q = nums[0], nums[1], nums[2]
-    pos = 3
+def tokenise(raw):
+    """Turn the raw case bytes into a flat list of ints, in one pass."""
+    return list(map(int, raw.split()))
 
-    # Flat CSR adjacency: targets/weights in single lists, offsets per node.
-    # Cheaper to scan than a list of per-node tuple lists on big graphs.
-    out_deg = [0] * n
-    edge_end = pos + 3 * m
-    for i in range(pos, edge_end, 3):
-        out_deg[nums[i]] += 1
-    offsets = [0] * (n + 1)
-    total = 0
-    for i in range(n):
-        offsets[i] = total
-        total += out_deg[i]
-    offsets[n] = total
-    targets = [0] * m
-    weights = [0] * m
-    cursor = offsets[:-1]  # copy of start offsets, advanced as we fill
-    for i in range(pos, edge_end, 3):
-        u = nums[i]
-        j = cursor[u]
-        targets[j] = nums[i + 1]
-        weights[j] = nums[i + 2]
-        cursor[u] = j + 1
-    pos = edge_end
 
-    # Group query indices by source; distinct targets per source only, so
-    # repeated query pairs are answered from a single search.
-    by_source = {}
-    queries_t = [0] * q
-    for i in range(q):
-        s = nums[pos]; t = nums[pos + 1]; pos += 2
-        queries_t[i] = t
-        lst = by_source.get(s)
-        if lst is None:
-            by_source[s] = [i]
+def build_adjacency(node_total, edge_total, nums):
+    """Pack the edges into compressed sparse row (CSR) arrays.
+
+    Returns (row_start, edge_to, edge_w) where the outgoing edges of
+    node u live at positions row_start[u] .. row_start[u + 1] - 1 of
+    the two flat arrays.  A counting pass over the sources gives each
+    node its slice, then a second pass fills the slices in order.
+    """
+    degree = [0] * node_total
+    edge_stop = 3 + 3 * edge_total
+    for k in range(3, edge_stop, 3):
+        degree[nums[k]] += 1
+
+    row_start = [0] * (node_total + 1)
+    acc = 0
+    for node in range(node_total):
+        row_start[node] = acc
+        acc += degree[node]
+    row_start[node_total] = acc
+
+    edge_to = [0] * edge_total
+    edge_w = [0] * edge_total
+    write_at = row_start[:-1]  # per-node fill cursor, starts at row start
+    for k in range(3, edge_stop, 3):
+        src = nums[k]
+        slot = write_at[src]
+        edge_to[slot] = nums[k + 1]
+        edge_w[slot] = nums[k + 2]
+        write_at[src] = slot + 1
+    return row_start, edge_to, edge_w
+
+
+def collect_queries(nums, edge_total, query_total):
+    """Split the query block into targets plus per-source index groups.
+
+    Returns (target_of, groups) where target_of[i] is the destination of
+    query i and groups maps each distinct source to the list of query
+    positions that ask about it, in file order.
+    """
+    cursor = 3 + 3 * edge_total
+    target_of = [0] * query_total
+    groups = {}
+    for i in range(query_total):
+        source = nums[cursor]
+        target_of[i] = nums[cursor + 1]
+        cursor += 2
+        bucket = groups.get(source)
+        if bucket is None:
+            groups[source] = [i]
         else:
-            lst.append(i)
+            bucket.append(i)
+    return target_of, groups
 
-    ans = ["-1"] * q
-    # dist is allocated once and reused for every source: only the nodes a
-    # search actually touches are reset afterwards (touched list), which
-    # matters on the many-sources tests where a fresh [INF]*n per source
-    # would dominate the runtime.
-    dist = [INF] * n
-    touched = []
 
-    for s, idxs in by_source.items():
-        need = set()
-        for i in idxs:
-            t = queries_t[i]
-            if t == s:
-                ans[i] = "0"
+def search_from(source, wanted, row_start, edge_to, edge_w, best, seen):
+    """Run Dijkstra from ``source`` until every wanted node is settled.
+
+    ``best`` is the caller's shared distance array and ``seen`` collects
+    the nodes whose distance left FAR during this search, so the caller
+    can restore the array afterwards without clearing all N entries.
+    The search stops as soon as the last wanted node leaves the heap:
+    with non-negative weights a popped distance is final.
+    """
+    outstanding = len(wanted)
+    best[source] = 0
+    seen.append(source)
+    frontier = [(0, source)]
+    while frontier:
+        dist_u, u = heappop(frontier)
+        if dist_u != best[u]:
+            continue  # stale heap entry, superseded by a shorter one
+        if u in wanted:
+            outstanding -= 1
+            if outstanding == 0:
+                return
+        for slot in range(row_start[u], row_start[u + 1]):
+            v = edge_to[slot]
+            trial = dist_u + edge_w[slot]
+            if trial < best[v]:
+                if best[v] == FAR:
+                    seen.append(v)
+                best[v] = trial
+                heappush(frontier, (trial, v))
+
+
+def solve_case(raw):
+    """Compute the full answer text for one case file's bytes."""
+    nums = tokenise(raw)
+    if not nums:
+        return ""
+    node_total, edge_total, query_total = nums[0], nums[1], nums[2]
+
+    row_start, edge_to, edge_w = build_adjacency(node_total, edge_total, nums)
+    target_of, groups = collect_queries(nums, edge_total, query_total)
+
+    replies = ["-1"] * query_total
+    best = [FAR] * node_total
+    seen = []
+
+    for source, positions in groups.items():
+        # Destinations equal to the source cost 0 and never need a
+        # search; the rest form the set this search must settle.
+        wanted = set()
+        for i in positions:
+            dest = target_of[i]
+            if dest == source:
+                replies[i] = "0"
             else:
-                need.add(t)
-        if not need or m == 0:
+                wanted.add(dest)
+        if not wanted or edge_total == 0:
             continue
-        remaining = len(need)
-        touched.clear()
-        dist[s] = 0
-        touched.append(s)
-        heap = [(0, s)]
-        push = heappush
-        pop = heappop
-        # Bind the hot-loop containers locally: the scan below touches
-        # them for every relaxed edge, so local names avoid repeated
-        # scope lookups without changing the algorithm or its outputs.
-        offs = offsets
-        tgts = targets
-        wgts = weights
-        while heap:
-            d, u = pop(heap)
-            if d != dist[u]:
-                continue
-            if u in need:
-                remaining -= 1
-                if remaining == 0:
-                    break
-            lo = offs[u]; hi = offs[u + 1]
-            for j in range(lo, hi):
-                v = tgts[j]
-                nd = d + wgts[j]
-                if nd < dist[v]:
-                    if dist[v] == INF:
-                        touched.append(v)
-                    dist[v] = nd
-                    push(heap, (nd, v))
-        for i in idxs:
-            t = queries_t[i]
-            if t != s:
-                dv = dist[t]
-                if dv != INF:
-                    ans[i] = str(dv)
-        for v in touched:
-            dist[v] = INF
 
-    # One write for the whole answer block (same bytes as before:
-    # lines joined by LF, with a trailing LF when there is any answer).
-    with open(out_path, "w") as f:
-        f.write("\n".join(ans) + ("\n" if ans else ""))
+        del seen[:]
+        search_from(source, wanted, row_start, edge_to, edge_w, best, seen)
+
+        for i in positions:
+            dest = target_of[i]
+            if dest != source and best[dest] != FAR:
+                replies[i] = str(best[dest])
+        for node in seen:
+            best[node] = FAR
+
+    if not replies:
+        return ""
+    return "\n".join(replies) + "\n"
+
+
+def process_directory(in_dir, out_dir):
+    """Solve every ``*.in`` case found in in_dir into out_dir."""
+    try:
+        names = sorted(os.listdir(in_dir))
+    except OSError:
+        return
+    pending = [name for name in names if name.endswith(".in")]
+    if not pending:
+        return
+    os.makedirs(out_dir, exist_ok=True)
+    for name in pending:
+        with open(os.path.join(in_dir, name), "rb") as handle:
+            payload = handle.read()
+        out_name = name[:-3] + ".out"
+        with open(os.path.join(out_dir, out_name), "w") as handle:
+            handle.write(solve_case(payload))
 
 
 def main():
-    # The harness mounts the case at /input and /output in a container, and
-    # passes the same mounts as env vars under the process driver: env wins.
+    # The grader mounts the case directory and names it through the
+    # environment; the bare /input and /output paths are the fallback.
     in_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    files = []
-    if os.path.isdir(in_dir):
-        files = [fn for fn in os.listdir(in_dir) if fn.endswith(".in")]
-    if not files:
-        return
-    os.makedirs(out_dir, exist_ok=True)
-    for fn in files:
-        case_id = fn[:-3]
-        with open(os.path.join(in_dir, fn), "rb") as f:
-            data = f.read()
-        solve_one(data, os.path.join(out_dir, case_id + ".out"))
+    process_directory(in_dir, out_dir)
 
 
 if __name__ == "__main__":

@@ -1,77 +1,104 @@
 import os
-import sys
 from heapq import heappush, heappop
+
+INF = 1 << 62
 
 
 def solve_one(data, out_path):
-    it = iter(data.split())
-    try:
-        n = int(next(it))
-    except StopIteration:
+    # One-pass fast parse: map(int, ...) runs the conversion in C.
+    nums = list(map(int, data.split()))
+    if not nums:
         open(out_path, "w").close()
         return
-    m = int(next(it))
-    q = int(next(it))
+    n, m, q = nums[0], nums[1], nums[2]
+    p = 3
 
-    adj = [[] for _ in range(n)]
-    for _ in range(m):
-        u = int(next(it)); v = int(next(it)); w = int(next(it))
-        adj[u].append((v, w))
+    # Flat CSR adjacency: targets/weights in single lists, offsets per node.
+    # Cheaper to scan than a list of per-node tuple lists on big graphs.
+    out_deg = [0] * n
+    edge_end = p + 3 * m
+    for i in range(p, edge_end, 3):
+        out_deg[nums[i]] += 1
+    offsets = [0] * (n + 1)
+    total = 0
+    for i in range(n):
+        offsets[i] = total
+        total += out_deg[i]
+    offsets[n] = total
+    targets = [0] * m
+    weights = [0] * m
+    cursor = offsets[:-1]  # copy of start offsets, advanced as we fill
+    for i in range(p, edge_end, 3):
+        u = nums[i]
+        j = cursor[u]
+        targets[j] = nums[i + 1]
+        weights[j] = nums[i + 2]
+        cursor[u] = j + 1
+    p = edge_end
 
-    queries_s = [0] * q
-    queries_t = [0] * q
-    # group indices by source, preserving order for final output
+    # Group query indices by source; distinct targets per source only, so
+    # repeated query pairs are answered from a single search.
     by_source = {}
+    queries_t = [0] * q
     for i in range(q):
-        s = int(next(it)); t = int(next(it))
-        queries_s[i] = s
+        s = nums[p]; t = nums[p + 1]; p += 2
         queries_t[i] = t
-        if s in by_source:
-            by_source[s].append(i)
-        else:
+        lst = by_source.get(s)
+        if lst is None:
             by_source[s] = [i]
+        else:
+            lst.append(i)
 
     ans = ["-1"] * q
-    INF = float("inf")
+    # dist is allocated once and reused for every source: only the nodes a
+    # search actually touches are reset afterwards (touched list), which
+    # matters on the many-sources tests where a fresh [INF]*n per source
+    # would dominate the runtime.
+    dist = [INF] * n
+    touched = []
 
     for s, idxs in by_source.items():
-        # distinct targets needed (excluding s itself -> answer 0)
-        need = {}
+        need = set()
         for i in idxs:
             t = queries_t[i]
             if t == s:
                 ans[i] = "0"
             else:
-                need[t] = need.get(t, 0) + 1
-        if not need:
-            continue
-        if m == 0:
+                need.add(t)
+        if not need or m == 0:
             continue
         remaining = len(need)
-        dist = [INF] * n
+        touched.clear()
         dist[s] = 0
+        touched.append(s)
         heap = [(0, s)]
-        found = {}
+        push = heappush
+        pop = heappop
         while heap:
-            d, u = heappop(heap)
+            d, u = pop(heap)
             if d != dist[u]:
                 continue
             if u in need:
-                found[u] = d
                 remaining -= 1
                 if remaining == 0:
                     break
-            for v, w in adj[u]:
-                nd = d + w
+            lo = offsets[u]; hi = offsets[u + 1]
+            for j in range(lo, hi):
+                v = targets[j]
+                nd = d + weights[j]
                 if nd < dist[v]:
+                    if dist[v] == INF:
+                        touched.append(v)
                     dist[v] = nd
-                    heappush(heap, (nd, v))
+                    push(heap, (nd, v))
         for i in idxs:
             t = queries_t[i]
-            if t == s:
-                continue
-            if t in found:
-                ans[i] = str(found[t])
+            if t != s:
+                dv = dist[t]
+                if dv != INF:
+                    ans[i] = str(dv)
+        for v in touched:
+            dist[v] = INF
 
     with open(out_path, "w") as f:
         f.write("\n".join(ans))
